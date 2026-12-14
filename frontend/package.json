@@ -19,7 +19,7 @@
     "react-dom": "^19.2.4",
     "react-hot-toast": "^2.6.0",
     "react-router-dom": "^7.14.0",
-    "viem": "^2.48.8",
+    "viem": "^2.58.13",
     "wagmi": "^2.19.5"
   },
   "devDependencies": {
@@ -33,7 +33,7 @@
   "overrides": {
     "axios": "^1.16.0",
     "uuid": "^14.0.0",
-    "ws": "^8.22.2",
+    "ws": "^8.23.2",
     "decode-uri-component": "^0.5.1",
     "cuer": {
       "qr": "0.5.5"

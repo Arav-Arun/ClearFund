@@ -150,68 +150,72 @@ export function useCampaigns() {
     let retryCount = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let retryAddresses: string[] = [];
-    const cursors = FACTORY_REGISTRIES.map(r => ({ ...r, next: -1, done: false, pending: [] as string[] }));
+    const cursors = FACTORY_REGISTRIES.map(registry => ({
+      ...registry, next: undefined as number | undefined, legacy: undefined as string[] | undefined, failed: false,
+    }));
     const order = new Map<string, number>();
+    const pageSize = 12;
+
+    async function readPage(cursor: typeof cursors[number]): Promise<string[]> {
+      const factory = new ethers.Contract(cursor.address, FACTORY_ABI, readProvider);
+      if (cursor.version === 1) {
+        // The deployed legacy factory exposes one list. Page it locally without scanning old logs.
+        cursor.legacy ??= [...await factory.getCampaigns()];
+      }
+      const end = cursor.next ?? cursor.legacy?.length ?? Number(await factory.campaignCount());
+      const offset = Math.max(0, end - pageSize);
+      const addresses = cursor.legacy
+        ? cursor.legacy.slice(offset, end)
+        : end > 0 ? [...await factory.campaignsPage(offset, end - offset)] : [];
+      cursor.next = offset;
+      return addresses.reverse();
+    }
+
     const load = async () => {
       if (busy || !live) return;
       clearTimeout(timer);
-      busy = true; setLoading(true); setError("");
-      let skipEmptyRegistry = false;
-      let retry = false;
+      busy = true;
+      setLoading(true);
+      setError("");
       try {
         let addresses = retryAddresses;
         retryAddresses = [];
-        if (!addresses.length) {
-          const registry = cursors.find(r => !r.done);
-          if (!registry) return;
-          const factory = new ethers.Contract(registry.address, FACTORY_ABI, readProvider);
-          if (registry.version === 2) {
-            const end = registry.next < 0 ? Number(await factory.campaignCount()) : registry.next;
-            const offset = Math.max(0, end - 12);
-            addresses = [...await factory.campaignsPage(offset, end - offset || 1)].reverse();
-            registry.next = offset; registry.done = offset === 0;
-            skipEmptyRegistry = addresses.length === 0 && registry.done;
-          } else if (registry.pending.length) {
-            addresses = registry.pending.splice(0, 12);
-            registry.done = registry.next < registry.block && registry.pending.length === 0;
-          } else {
-            // Bound each page to 50,000 blocks and only commit its cursor on success.
-            const next = registry.next < 0 ? await readEventHead() : registry.next;
-            const page = await scanLegacyPage({ next, block: registry.block }, async (fromBlock, toBlock) => {
-              const logs = await readEventLogs({ address: registry.address,
-                topics: [factory.interface.getEvent("CampaignCreated")!.topicHash], fromBlock, toBlock });
-              return logs.reverse().map(log => String(factory.interface.parseLog(log)!.args.campaign));
-            });
-            addresses = page.addresses;
-            Object.assign(registry, { next: page.next, pending: page.pending, done: page.done });
-          }
+        const failedCursors = cursors.filter(cursor => cursor.failed);
+        const pages = failedCursors.length ? failedCursors : addresses.length ? [] : cursors.filter(cursor => cursor.next !== 0);
+        const results = await Promise.allSettled(pages.map(readPage));
+        for (const [i, result] of results.entries()) {
+          pages[i].failed = result.status === "rejected";
+          if (result.status === "fulfilled") addresses.push(...result.value);
         }
+        addresses = [...new Set(addresses)];
         for (const address of addresses) if (!order.has(address.toLowerCase())) order.set(address.toLowerCase(), order.size);
-        const failures = await mapLimited(addresses, 3, async address => {
-          try { return await readCampaign(address); }
-          catch (error) { retryAddresses.push(address); throw error; }
-        }, c => {
-          if (live) setCampaigns(old => old.some(row => row.address.toLowerCase() === c.address.toLowerCase()) ? old : [...old, c].sort((a, b) => order.get(a.address.toLowerCase())! - order.get(b.address.toLowerCase())!));
+        await runLimited(addresses, 3, async address => {
+          try {
+            const campaign = await readCampaign(address);
+            if (live) setCampaigns(old => old.some(row => row.address.toLowerCase() === address.toLowerCase())
+              ? old
+              : [...old, campaign].sort((a, b) => b.version - a.version || order.get(a.address.toLowerCase())! - order.get(b.address.toLowerCase())!));
+          } catch {
+            retryAddresses.push(address);
+          }
         });
-        if (failures) {
-          retry = true;
-          if (live) setError("Some campaigns couldn’t be loaded. Your other campaigns are still available. Please try again.");
-        } else retryCount = 0;
-      } catch {
-        retry = true;
-        // RPC payloads can include URLs, request details and internal errors; never render them.
-        if (live) setError("We couldn’t load the campaigns from Sepolia. Please try again.");
       } finally {
         busy = false;
         if (live) {
-          setLoading(false); setHasMore(cursors.some(r => !r.done) || retryAddresses.length > 0);
-          if (retry && retryCount < 3) {
-            timer = setTimeout(() => void load(), 2_000 * 2 ** retryCount++);
-          } else if (skipEmptyRegistry && cursors.some(r => !r.done)) void load();
+          const failed = cursors.some(cursor => cursor.failed) || retryAddresses.length > 0;
+          setLoading(false);
+          setHasMore(cursors.some(cursor => cursor.next !== 0) || failed);
+          if (failed) {
+            setError("Some campaigns couldn’t be loaded from Sepolia. Please try again.");
+            if (retryCount < 3) timer = setTimeout(() => void load(), 2_000 * 2 ** retryCount++);
+          } else retryCount = 0;
         }
       }
     };
-    loadRef.current = load;
+    loadRef.current = () => {
+      retryCount = 0;
+      return load();
+    };
     if (cursors.length) void load();
     else {
       setLoading(false); setHasMore(false);
@@ -226,6 +230,7 @@ export function useCampaign(address: string, account: string | null) {
   const [campaign, setCampaign] = useState<Campaign | null>(null);
   const [viewer, setViewer] = useState<Viewer>({ contribution: 0n, claim: 0n, exited: false, balance: 0n });
   const [ledger, setLedger] = useState<Ledger | null>(null);
+  const [ledgerError, setLedgerError] = useState(false);
   const [error, setError] = useState("");
 
   const generation = useRef(0);
@@ -239,6 +244,7 @@ export function useCampaign(address: string, account: string | null) {
     const emptyViewer = { contribution: 0n, claim: 0n, exited: false, balance: 0n };
     setCampaign(null);
     setLedger(null);
+    setLedgerError(false);
     setViewer(emptyViewer);
     setError("");
 
@@ -262,8 +268,13 @@ export function useCampaign(address: string, account: string | null) {
         // A failed read keeps the last successful record and is retried on the next refresh.
         try {
           const nextLedger = await loadLedger(address, next);
-          if (current()) setLedger(nextLedger);
-        } catch { /* Reading failed, rather than proving the record is empty. */ }
+          if (current()) {
+            setLedger(nextLedger);
+            setLedgerError(false);
+          }
+        } catch {
+          if (current()) setLedgerError(true);
+        }
       } catch {
         if (current()) setError("This campaign could not be loaded. Check the address, or refresh to try again.");
       } finally {
@@ -279,7 +290,7 @@ export function useCampaign(address: string, account: string | null) {
     };
   }, [address, account]);
 
-  return { campaign, viewer, ledger, error, reload: load };
+  return { campaign, viewer, ledger, ledgerError, error, reload: load };
 }
 
 function titleOf(campaign: Campaign, index: unknown) {
@@ -308,7 +319,7 @@ function describe(log: ethers.LogDescription, campaign: Campaign) {
   }
 }
 
-const LOG_CHUNK = 10_000;
+const LOG_CHUNK = 50_000;
 // Events already read for each campaign, so a refresh only asks for the blocks it has not seen.
 const seen = new Map<string, { logs: ethers.Log[]; upTo: number }>();
 
@@ -317,14 +328,17 @@ const seen = new Map<string, { logs: ethers.Log[]; upTo: number }>();
 // long the factory has existed. Later reads fetch only what is new.
 async function campaignLogs(address: string) {
   const latest = await readEventHead();
-  const cached = seen.get(address);
+  const key = address.toLowerCase();
+  const cached = seen.get(key);
   if (cached) {
+    if (latest <= cached.upTo) return cached.logs;
+    const logs = [...cached.logs];
     for (let from = cached.upTo + 1; from <= latest; from += LOG_CHUNK) {
       const to = Math.min(from + LOG_CHUNK - 1, latest);
-      cached.logs.push(...(await readEventLogs({ address, fromBlock: from, toBlock: to })));
-      cached.upTo = to;
+      logs.push(...(await readEventLogs({ address, fromBlock: from, toBlock: to })));
     }
-    return cached.logs;
+    if (latest > (seen.get(key)?.upTo ?? -1)) seen.set(key, { logs, upTo: latest });
+    return logs;
   }
 
   const registry = await assertRegisteredCampaign(address);
@@ -339,7 +353,7 @@ async function campaignLogs(address: string) {
     ]);
     logs.unshift(...own);
     if (created.length > 0) {
-      seen.set(address, { logs, upTo: latest });
+      if (latest > (seen.get(key)?.upTo ?? -1)) seen.set(key, { logs, upTo: latest });
       return logs;
     }
   }
@@ -361,7 +375,13 @@ async function loadLedger(address: string, campaign: Campaign): Promise<Ledger> 
   }
 
   const blocks = [...new Set([...rows.values()].map((row) => row.block))];
-  const times = new Map(await Promise.all(blocks.map(async (b) => [b, (await readProvider.getBlock(b))?.timestamp || 0] as const)));
+  const times = new Map(await Promise.all(blocks.map(async (b) => {
+    const block = await eventRead(source => source.getBlock(b).then(block => {
+      if (!block) throw new Error("Event block not found");
+      return block;
+    })).catch(() => null);
+    return [b, block?.timestamp ?? 0] as const;
+  })));
   const activity = [...rows.entries()]
     .map(([hash, row]) => ({ hash, block: row.block, index: row.index, timestamp: times.get(row.block) || 0, text: row.text }))
     .sort((a, b) => b.block - a.block || b.index - a.index);
@@ -433,35 +453,12 @@ function readEventLogs(range: EventRange) {
   return eventRead(source => source.getLogs(range));
 }
 
-// Runs `work` over the items with at most `limit` in flight, reporting each success as it lands.
-async function mapLimited<T, R>(items: T[], limit: number, work: (item: T) => Promise<R>, onResult: (result: R) => void) {
+// Runs work over the items with at most limit in flight.
+async function runLimited<T>(items: T[], limit: number, work: (item: T) => Promise<void>) {
   let cursor = 0;
-  let failures = 0;
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (cursor < items.length) {
-      const item = items[cursor++];
-      try { onResult(await work(item)); } catch { failures++; }
-    }
+    while (cursor < items.length) await work(items[cursor++]);
   }));
-  return failures;
-}
-
-/** A page is committed only after every range succeeds. A failed later chunk must not discard
- * campaigns already found in an earlier chunk or advance the caller's cursor past them. */
-async function scanLegacyPage(
-  cursor: { next: number; block: number },
-  query: (fromBlock: number, toBlock: number) => Promise<string[]>,
-) {
-  let next = cursor.next;
-  const addresses: string[] = [];
-  for (let chunk = 0; chunk < 5 && next >= cursor.block; chunk++) {
-    const from = Math.max(cursor.block, next - 10_000 + 1);
-    addresses.push(...await query(from, next));
-    next = from - 1;
-    if (addresses.length >= 12) break;
-  }
-  const pending = addresses.splice(12);
-  return { addresses, next, pending, done: next < cursor.block && pending.length === 0 };
 }
 
 // ------------------------------------------------------------------ transactions

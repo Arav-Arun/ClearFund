@@ -6,13 +6,13 @@ import { sepolia } from "wagmi/chains";
 
 const env = import.meta.env;
 
-// A public endpoint behind the configured one, so a dead RPC provider cannot take the site down.
+// Independent Sepolia endpoints also cover providers that prune older event history.
 // A local chain gets no fallback: mixing it with real Sepolia would blend two different chains.
-const PUBLIC_RPC = "https://ethereum-sepolia-rpc.publicnode.com";
+const PUBLIC_RPCS = ["https://ethereum-sepolia-rpc.publicnode.com", "https://sepolia.gateway.tenderly.co"];
 const CONFIGURED_RPC = String(env.VITE_SEPOLIA_RPC_URL || "").trim();
-const RPC_URLS = /^http:\/\/(localhost|127\.0\.0\.1)/.test(CONFIGURED_RPC)
+const RPC_URLS = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/i.test(CONFIGURED_RPC)
   ? [CONFIGURED_RPC]
-  : [...new Set([CONFIGURED_RPC, PUBLIC_RPC].filter(Boolean))];
+  : [...new Set([CONFIGURED_RPC, ...PUBLIC_RPCS].filter(Boolean))];
 
 const LEGACY_FACTORY_ADDRESS = String(env.VITE_FACTORY_ADDRESS || "").trim();
 export const V2_FACTORY_ADDRESS = String(env.VITE_FACTORY_V2_ADDRESS || "").trim();
@@ -28,6 +28,7 @@ const SEPOLIA_CHAIN_ID = sepolia.id;
 export const FACTORY_ABI = [
   "function isCampaign(address) view returns (bool)",
   "function protocolVersion() view returns (uint256)",
+  "function getCampaigns() view returns (address[])",
   "function campaignCount() view returns (uint256)",
   "function campaignsPage(uint256 offset, uint256 limit) view returns (address[])",
   "function createCampaign(tuple(string metadataCid, bytes32 metadataHash, uint256 goal, uint256 minimum, uint256 fundingDeadline) config, tuple(uint256 shareBps, uint256 deadline)[] milestones) returns (address)",

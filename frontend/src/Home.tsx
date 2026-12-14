@@ -129,7 +129,7 @@ export default function Home() {
         {loading && <p className="muted centered">Reading campaigns from Sepolia…</p>}
         {error && <p className="notice notice-warn">{error}</p>}
         {!loading && !error && campaigns.length === 0 && (
-          <p className="notice centered">{hasMore ? "No campaigns in the blocks checked so far. Load more to continue." : <>No campaigns yet. <Link to="/new">Start the first one.</Link></>}</p>
+          <p className="notice centered">No campaigns yet. <Link to="/new">Start the first one.</Link></p>
         )}
         <ul className="campaign-grid">
           {campaigns.map((c) => (

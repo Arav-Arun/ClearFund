@@ -46,9 +46,25 @@ export interface Verified<T> {
 
 // Any gateway will do, because nothing it serves is trusted until it matches the on-chain hash.
 // ipfs.io and dweb.link stopped serving files to web pages, so the default is Pinata's.
-const GATEWAY = String(import.meta.env.VITE_IPFS_GATEWAY || "https://gateway.pinata.cloud/ipfs/");
+const DEFAULT_GATEWAY = "https://gateway.pinata.cloud/ipfs/";
 
-export const gatewayUrl = (cid: string) => `${GATEWAY}${cid}`;
+function ipfsGateway() {
+  try {
+    const url = new URL(String(import.meta.env.VITE_IPFS_GATEWAY || DEFAULT_GATEWAY).trim());
+    if (url.protocol !== "http:" && url.protocol !== "https:") return new URL(DEFAULT_GATEWAY);
+    url.pathname = url.pathname === "/" ? "/ipfs/" : `${url.pathname.replace(/\/+$/, "")}/`;
+    return url;
+  } catch {
+    return new URL(DEFAULT_GATEWAY);
+  }
+}
+
+const gateway = ipfsGateway();
+export function gatewayUrl(cid: string) {
+  const url = new URL(gateway);
+  url.pathname += encodeURIComponent(cid);
+  return url.href;
+}
 
 async function sha256(bytes: Uint8Array): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as BufferSource));

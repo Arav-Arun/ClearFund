@@ -16,7 +16,7 @@ const RELEASE_GRACE = 86_400;
 
 export default function CampaignPage({ wallet }: { wallet: Wallet }) {
   const { address = "" } = useParams();
-  const { campaign, viewer, ledger, error, reload } = useCampaign(address, wallet.account);
+  const { campaign, viewer, ledger, ledgerError, error, reload } = useCampaign(address, wallet.account);
   const tx = useTx(wallet, address, reload);
   const now = useChainTime();
 
@@ -72,7 +72,7 @@ export default function CampaignPage({ wallet }: { wallet: Wallet }) {
             </ol>
           </section>
 
-          <Activity ledger={ledger} />
+          <Activity ledger={ledger} failed={ledgerError} />
         </div>
 
         <aside className="panel">
@@ -274,12 +274,13 @@ function MoneyPanel(props: { campaign: Campaign; viewer: Viewer; wallet: Wallet;
   );
 }
 
-function Activity({ ledger }: { ledger: Ledger | null }) {
+function Activity({ ledger, failed }: { ledger: Ledger | null; failed: boolean }) {
   return (
     <section className="activity" aria-labelledby="activity-title">
       <h2 id="activity-title">On-chain record</h2>
-      {!ledger && <p className="muted">Reading events…</p>}
-      {ledger?.activity.length === 0 && <p className="muted">Nothing has happened yet.</p>}
+      {failed && <p className="muted">Couldn’t refresh the on-chain record. Retrying shortly.</p>}
+      {!ledger && !failed && <p className="muted">Reading events…</p>}
+      {!failed && ledger?.activity.length === 0 && <p className="muted">Nothing has happened yet.</p>}
       <ul>
         {ledger?.activity.map((item) => (
           <li key={item.hash}>

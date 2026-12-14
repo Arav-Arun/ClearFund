@@ -55,7 +55,8 @@ its simpler rules: no funding-stage withdrawals, no payout caps and no schedule 
   remaining money cannot finance the plan. There is no guarantee of a fully funded later stage.
 
 Shared campaign links are authenticated against configured factories before showing money actions or requesting approval/signatures.
-Discovery uses bounded pages and three concurrent campaign reads; one bad record does not hide the others.
+Discovery reads the factory registries directly and loads campaign details three at a time. V2 uses bounded on-chain pages,
+and legacy results are paged in the browser. Campaign activity uses an archive-capable Sepolia RPC fallback.
 
 Uploads require a wallet signature bound to the exact bytes, host, factory, purpose and expiry. Proof uploads also require the
 registered campaign's current organizer. Persistent atomic Blob reservations enforce nonce replay protection and limits of
@@ -151,7 +152,7 @@ Environment (a `.env` file at the repository root for local runs, or the Vercel 
 | `BLOB_READ_WRITE_TOKEN` | Server only: durable upload quota storage (public Blob store by default) |
 | `UPLOAD_QUOTA_BLOB_ACCESS` | Set `private` only for a private Blob store |
 | `VITE_USDC_ADDRESS` | Circle's Sepolia USDC by default |
-| `VITE_SEPOLIA_RPC_URL` | Read RPC; a public endpoint is used as a fallback |
+| `VITE_SEPOLIA_RPC_URL` | Read RPC, with PublicNode and Tenderly as public fallbacks. Loopback URLs use only the local RPC. |
 | `VITE_IPFS_GATEWAY` | Where proofs are fetched from. Defaults to `https://gateway.pinata.cloud/ipfs/`; a dedicated gateway is faster |
 | `VITE_WALLETCONNECT_PROJECT_ID` | Wallet connections |
 | `PINATA_JWT` | Server only: the key the pin route uses |
