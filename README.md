@@ -5,8 +5,6 @@ and the money reaches them one milestone at a time, after they post photos and r
 Every release waits out a 72-hour window in which **any donor can walk away with their unspent share**.
 Whoever stays pays for the work.
 
-[Live app](https://clearfund.aravarun.in) · Sepolia testnet
-
 ## Why no vote
 
 Most milestone-escrow designs let donors vote to block a payout. Any stake-weighted vote can be beaten by
