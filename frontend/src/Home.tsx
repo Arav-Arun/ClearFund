@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Boxes, Camera, Code2, Coins, HandCoins, Hourglass, Layers, PenLine, Unlock } from "lucide-react";
 import { usd } from "./format";
-import { STATUS_TEXT, fundedPercent, useCampaigns } from "./campaigns";
+import { REGISTRIES } from "./chain";
+import { STATUS_TEXT, fundedPercent, useCampaigns, useStory } from "./campaigns";
+import type { Campaign } from "./campaigns";
 import { gatewayUrl } from "./proof";
 
 const BUILT_ON = [
@@ -43,7 +45,7 @@ function useScrollProgress<T extends HTMLElement>() {
       setProgress(1);
       return;
     }
-    // Two rect reads per scroll event are cheap, and React skips renders when the value is unchanged.
+    // At most one measurement per frame; React skips the render when the value is unchanged.
     const measure = () => {
       const stage = ref.current?.firstElementChild;
       if (!ref.current || !stage) return;
@@ -52,12 +54,17 @@ function useScrollProgress<T extends HTMLElement>() {
       const travel = section.height - pinned.height;
       setProgress(travel > 0 ? Math.round(Math.min(1, Math.max(0, (pinned.top - section.top) / travel)) * 500) / 500 : 1);
     };
+    let frame = 0;
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; measure(); });
+    };
     measure();
-    addEventListener("scroll", measure, { passive: true });
-    addEventListener("resize", measure);
+    addEventListener("scroll", schedule, { passive: true });
+    addEventListener("resize", schedule);
     return () => {
-      removeEventListener("scroll", measure);
-      removeEventListener("resize", measure);
+      cancelAnimationFrame(frame);
+      removeEventListener("scroll", schedule);
+      removeEventListener("resize", schedule);
     };
   }, []);
 
@@ -65,30 +72,13 @@ function useScrollProgress<T extends HTMLElement>() {
 }
 
 export default function Home() {
-  const { campaigns, error, loading, hasMore, loadMore } = useCampaigns();
-  const machine = useScrollProgress<HTMLElement>();
+  const list = useCampaigns();
+  const campaigns = list.data?.pages.flatMap((page) => page.campaigns) ?? [];
+  const missing = list.data?.pages.some((page) => page.missing > 0);
 
   return (
     <main className="home">
-      <section className={`hero-scroll${machine.still ? " is-still" : ""}`} ref={machine.ref}>
-        <div className="hero-stage">
-          <div className="hero-copy">
-            <h1>Donations that wait for <em>proof</em>.</h1>
-            <p className="lede">
-              Give to a cause without handing over a blank cheque. Your USDC reaches the organizer one milestone at a
-              time, only after they show the work, and whatever hasn’t been spent stays yours.
-            </p>
-            <div className="actions">
-              <Link to="/#campaigns" className="button button-primary">See the campaigns</Link>
-              <Link to="/new" className="button">Start a campaign</Link>
-            </div>
-          </div>
-          <div className="machine-frame">
-            <EscrowMachine progress={machine.progress} />
-          </div>
-          <p className="machine-hint" aria-hidden="true">{machine.progress < 0.04 ? "Scroll to watch a donation move through the escrow" : "\u00a0"}</p>
-        </div>
-      </section>
+      <Hero />
 
       <ul className="built-on page-band" aria-label="Built on">
         {BUILT_ON.map(({ Icon, label }) => (
@@ -126,28 +116,25 @@ export default function Home() {
 
       <section id="campaigns" className="campaigns page-band" aria-labelledby="campaigns-title">
         <h2 id="campaigns-title">Campaigns</h2>
-        {loading && <p className="muted centered">Reading campaigns from Sepolia…</p>}
-        {error && <p className="notice notice-warn">{error}</p>}
-        {!loading && !error && campaigns.length === 0 && (
+        {REGISTRIES.length === 0 && <p className="notice notice-warn">Campaigns are not configured on this deployment.</p>}
+        {list.isPending && list.isFetching && <p className="muted centered">Reading campaigns from Sepolia…</p>}
+        {(list.isError || missing) && (
+          <p className="notice notice-warn">
+            Some campaigns couldn’t be loaded from Sepolia.{" "}
+            <button className="link-button" disabled={list.isFetching} onClick={() => list.refetch()}>Try again</button>
+          </p>
+        )}
+        {list.isSuccess && campaigns.length === 0 && (
           <p className="notice centered">No campaigns yet. <Link to="/new">Start the first one.</Link></p>
         )}
         <ul className="campaign-grid">
-          {campaigns.map((c) => (
-            <li key={c.address}>
-              <Link to={`/campaign/${c.address}`} className="card">
-                <span className="card-cover">{c.doc && <img src={gatewayUrl(c.doc.cover.cid)} alt="" loading="lazy" />}</span>
-                <span className="card-body">
-                  <span className={`chip chip-${c.status}`}>{STATUS_TEXT[c.status]}</span>
-                  <strong>{c.doc?.title || "Untitled campaign"}</strong>
-                  <span className="muted">{c.doc?.organizer}{c.doc?.location ? `, ${c.doc.location}` : ""}</span>
-                  <span className="meter" aria-hidden="true"><span style={{ width: `${fundedPercent(c)}%` }} /></span>
-                  <span className="card-money"><span className="figure">{usd(c.raised, 0)}</span> raised of {usd(c.goal, 0)}</span>
-                </span>
-              </Link>
-            </li>
-          ))}
+          {campaigns.map((c) => <CampaignCard key={c.address} campaign={c} />)}
         </ul>
-        {hasMore && <button className="button" disabled={loading} onClick={loadMore}>{loading ? "Loading…" : error ? "Retry loading campaigns" : "Load more campaigns"}</button>}
+        {list.hasNextPage && (
+          <button className="button" disabled={list.isFetchingNextPage} onClick={() => list.fetchNextPage()}>
+            {list.isFetchingNextPage ? "Loading…" : "Load more campaigns"}
+          </button>
+        )}
       </section>
 
       <section className="closing page-band">
@@ -159,6 +146,50 @@ export default function Home() {
         </div>
       </section>
     </main>
+  );
+}
+
+// Only the hero follows the scroll position, so scrolling re-renders it and nothing else.
+function Hero() {
+  const machine = useScrollProgress<HTMLElement>();
+  return (
+    <section className={`hero-scroll${machine.still ? " is-still" : ""}`} ref={machine.ref}>
+      <div className="hero-stage">
+        <div className="hero-copy">
+          <h1>Donations that wait for <em>proof</em>.</h1>
+          <p className="lede">
+            Give to a cause without handing over a blank cheque. Your USDC reaches the organizer one milestone at a
+            time, only after they show the work, and whatever hasn’t been spent stays yours.
+          </p>
+          <div className="actions">
+            <Link to="/#campaigns" className="button button-primary">See the campaigns</Link>
+            <Link to="/new" className="button">Start a campaign</Link>
+          </div>
+        </div>
+        <div className="machine-frame">
+          <EscrowMachine progress={machine.progress} />
+        </div>
+        <p className="machine-hint" aria-hidden="true">{machine.progress < 0.04 ? "Scroll to watch a donation move through the escrow" : "\u00a0"}</p>
+      </div>
+    </section>
+  );
+}
+
+function CampaignCard({ campaign: c }: { campaign: Campaign }) {
+  const doc = useStory(c).data?.doc;
+  return (
+    <li>
+      <Link to={`/campaign/${c.address}`} className="card">
+        <span className="card-cover">{doc && <img src={gatewayUrl(doc.cover.cid)} alt="" loading="lazy" />}</span>
+        <span className="card-body">
+          <span className={`chip chip-${c.status}`}>{STATUS_TEXT[c.status]}</span>
+          <strong>{doc?.title || "Untitled campaign"}</strong>
+          <span className="muted">{doc?.organizer}{doc?.location ? `, ${doc.location}` : ""}</span>
+          <span className="meter" aria-hidden="true"><span style={{ width: `${fundedPercent(c)}%` }} /></span>
+          <span className="card-money"><span className="figure">{usd(c.raised, 0)}</span> raised of {usd(c.goal, 0)}</span>
+        </span>
+      </Link>
+    </li>
   );
 }
 
@@ -216,10 +247,17 @@ function moveBy(camera: Camera, [dx, dy, dz]: Vec) {
   return `translate(${sx.toFixed(2)} ${sy.toFixed(2)})`;
 }
 
-function apply(root: HTMLElement, camera: Camera, p: number) {
+const PARTS = ["drop", "cart", "chute-coin", "bar", "release", "needle"] as const;
+type Parts = Record<(typeof PARTS)[number], SVGElement | null>;
+
+// The drawing has thousands of nodes, so its moving parts are looked up once, not on every frame.
+const findParts = (root: HTMLElement) =>
+  Object.fromEntries(PARTS.map((name) => [name, root.querySelector<SVGElement>(`[data-part="${name}"]`)])) as Parts;
+
+function apply(parts: Parts, camera: Camera, p: number) {
   const pos = pose(p);
-  const set = (name: string, transform: string, opacity?: number) => {
-    const el = root.querySelector<SVGElement>(`[data-part="${name}"]`);
+  const set = (name: keyof Parts, transform: string, opacity?: number) => {
+    const el = parts[name];
     el?.setAttribute("transform", transform);
     if (opacity !== undefined) el?.setAttribute("opacity", opacity.toFixed(2));
   };
@@ -233,12 +271,13 @@ function apply(root: HTMLElement, camera: Camera, p: number) {
   const ex = Math.sin(pos.needle) * radius;
   const ey = -Math.cos(pos.needle) * radius;
   const end = [centre[0] + camera.x[0] * ex + camera.y[0] * ey, centre[1] + camera.x[1] * ex + camera.y[1] * ey];
-  root.querySelector('[data-part="needle"]')?.setAttribute("d", `M${centre[0].toFixed(2)} ${centre[1].toFixed(2)}L${end[0].toFixed(2)} ${end[1].toFixed(2)}`);
+  parts.needle?.setAttribute("d", `M${centre[0].toFixed(2)} ${centre[1].toFixed(2)}L${end[0].toFixed(2)} ${end[1].toFixed(2)}`);
 }
 
 function EscrowMachine({ progress }: { progress: number }) {
   const drawing = useRef<HTMLDivElement>(null);
   const camera = useRef<Camera | null>(null);
+  const parts = useRef<Parts | null>(null);
   const [anchors, setAnchors] = useState<Camera | null>(null);
   // The drawing arrives after the first renders, so it must pose itself with the latest progress,
   // not the value captured when loading began.
@@ -250,17 +289,18 @@ function EscrowMachine({ progress }: { progress: number }) {
     Promise.all([fetch("/escrow.svg").then((r) => r.text()), fetch("/escrow.json").then((r) => r.json())]).then(([svg, cam]) => {
       if (!live || !drawing.current) return;
       drawing.current.innerHTML = svg;
+      parts.current = findParts(drawing.current);
       camera.current = cam;
       setAnchors(cam);
-      apply(drawing.current, cam, latest.current);
-    });
+      apply(parts.current, cam, latest.current);
+    }).catch(() => {}); // without the drawing the hero still reads; the frame stays empty
     return () => {
       live = false;
     };
   }, []);
 
   useEffect(() => {
-    if (drawing.current && camera.current) apply(drawing.current, camera.current, progress);
+    if (parts.current && camera.current) apply(parts.current, camera.current, progress);
   }, [progress]);
 
   const current = NOTES.reduce((index, note, i) => (progress >= note.at ? i : index), -1);

@@ -1,20 +1,25 @@
-import { useEffect, useRef } from "react";
+import { Component, Suspense, lazy, useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { BrowserRouter, Link, NavLink, Route, Routes, useLocation, useNavigationType } from "react-router-dom";
-import { ConnectButton } from "@rainbow-me/rainbowkit";
 import { Toaster } from "react-hot-toast";
-import { EXPLORER, FACTORY_ADDRESS, useWallet } from "./chain";
+import { EXPLORER, LEGACY_FACTORY, NO_WALLET, V2_FACTORY } from "./chain";
+import type { Wallet } from "./chain";
 import CampaignPage from "./CampaignPage";
 import CreateCampaign from "./CreateCampaign";
 import Home from "./Home";
 
+// RainbowKit, wagmi and WalletConnect are most of the app's code. They load after the page has
+// rendered, so a visitor who only reads campaigns never waits for them.
+const WalletButton = lazy(() => import("./Wallet"));
+
 export default function App() {
-  const wallet = useWallet();
+  const [wallet, setWallet] = useState<Wallet>(NO_WALLET);
 
   return (
     <BrowserRouter>
       <ScrollManager />
       <Toaster position="bottom-right" toastOptions={{ className: "toast" }} />
-      <Navbar />
+      <Navbar onWallet={setWallet} />
       <div className="sheet">
         {wallet.wrongNetwork && (
           <p className="network-bar">
@@ -54,7 +59,7 @@ function ScrollManager() {
   return null;
 }
 
-function Navbar() {
+function Navbar({ onWallet }: { onWallet: (wallet: Wallet) => void }) {
   return (
     <header className="topbar">
       <nav className="nav">
@@ -65,15 +70,31 @@ function Navbar() {
         <div className="nav-links">
           <NavLink to="/#campaigns" end>Campaigns</NavLink>
           <NavLink to="/new">Start a campaign</NavLink>
-          <ConnectButton showBalance={false} chainStatus="none" accountStatus="address" label="Connect wallet" />
+          <WalletBoundary>
+            <Suspense fallback={<span className="wallet-slot" aria-hidden="true" />}>
+              <WalletButton onChange={onWallet} />
+            </Suspense>
+          </WalletBoundary>
         </div>
       </nav>
     </header>
   );
 }
 
+// A wallet library that fails to load or crashes takes down only the button, never the page.
+class WalletBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    return this.state.failed
+      ? <button className="button" onClick={() => location.reload()}>Wallet failed to load. Reload</button>
+      : this.props.children;
+  }
+}
+
 function Footer() {
-  const contract = FACTORY_ADDRESS ? `${EXPLORER}/address/${FACTORY_ADDRESS}` : "";
+  const factory = (V2_FACTORY ?? LEGACY_FACTORY)?.address;
+  const contract = factory ? `${EXPLORER}/address/${factory}` : "";
   return (
     <footer className="footer">
       <div className="footer-brand">
@@ -82,19 +103,19 @@ function Footer() {
       </div>
       <nav className="footer-cols" aria-label="Footer">
         <div>
-          <h4>Give</h4>
+          <h2>Give</h2>
           <Link to="/#campaigns">Campaigns</Link>
           <Link to="/new">Start a campaign</Link>
           <a href="https://faucet.circle.com" target="_blank" rel="noreferrer">Get test USDC</a>
         </div>
         <div>
-          <h4>Check it</h4>
+          <h2>Check it</h2>
           <a href="https://github.com/Arav-Arun/ClearFund" target="_blank" rel="noreferrer">Source on GitHub</a>
           {contract && <a href={contract} target="_blank" rel="noreferrer">Factory contract</a>}
           <a href="https://github.com/Arav-Arun/ClearFund#threat-model" target="_blank" rel="noreferrer">Threat model</a>
         </div>
         <div>
-          <h4>Made by</h4>
+          <h2>Made by</h2>
           <a href="https://aravarun.in" target="_blank" rel="noreferrer">Arav Arun</a>
         </div>
       </nav>

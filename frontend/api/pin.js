@@ -1,25 +1,32 @@
-import { ethers } from "ethers";
 import { createHmac } from "node:crypto";
 import { put, BlobError } from "@vercel/blob";
+import { createPublicClient, http, isAddress, parseAbi, sha256 } from "viem";
+import { sepolia } from "viem/chains";
 import { uploadMessage } from "../src/uploadAuth.js";
 
 const MAX_BYTES = 3 * 1024 * 1024;
 const TYPES = new Set(["image/jpeg", "image/png", "image/webp", "application/pdf", "application/json"]);
-const registryAbi = ["function isCampaign(address) view returns (bool)"];
-const campaignAbi = ["function creator() view returns(address)", "function current() view returns(uint256)", "function status() view returns(uint8)"];
+const abi = parseAbi([
+  "function isCampaign(address) view returns (bool)",
+  "function creator() view returns (address)",
+  "function current() view returns (uint256)",
+  "function status() view returns (uint8)",
+]);
+
+// One client per instance: Fluid Compute reuses instances across requests.
+const chain = createPublicClient({
+  chain: sepolia,
+  transport: http(process.env.SEPOLIA_RPC_URL || process.env.VITE_SEPOLIA_RPC_URL || "https://ethereum-sepolia-rpc.publicnode.com", { timeout: 10_000 }),
+});
 
 async function authorizeProof(auth) {
   if (auth.purpose !== "proof") return;
-  const rpc = new ethers.FetchRequest(process.env.SEPOLIA_RPC_URL || process.env.VITE_SEPOLIA_RPC_URL || "https://ethereum-sepolia-rpc.publicnode.com");
-  rpc.timeout = 10_000;
-  const provider = new ethers.JsonRpcProvider(rpc, 11155111, { staticNetwork: true });
-  try {
-    const registry = new ethers.Contract(auth.factory, registryAbi, provider);
-    if (!ethers.isAddress(auth.campaign) || !(await registry.isCampaign(auth.campaign))) throw new Error("Unregistered campaign");
-    const c = new ethers.Contract(auth.campaign, campaignAbi, provider);
-    const [creator, current, status] = await Promise.all([c.creator(), c.current(), c.status()]);
-    if (creator.toLowerCase() !== auth.wallet.toLowerCase() || Number(current) !== auth.milestone || Number(status) !== 1) throw new Error("Not the current campaign organizer");
-  } finally { provider.destroy(); }
+  if (!isAddress(auth.campaign) || !(await chain.readContract({ address: auth.factory, abi, functionName: "isCampaign", args: [auth.campaign] }))) {
+    throw new Error("Unregistered campaign");
+  }
+  const read = (functionName) => chain.readContract({ address: auth.campaign, abi, functionName });
+  const [creator, current, status] = await Promise.all([read("creator"), read("current"), read("status")]);
+  if (creator.toLowerCase() !== auth.wallet.toLowerCase() || Number(current) !== auth.milestone || status !== 1) throw new Error("Not the current campaign organizer");
 }
 
 // Immutable slots avoid per-instance memory counters and read/modify/write races.
@@ -74,17 +81,21 @@ export default async function handler(req, res) {
   const factories = [process.env.VITE_FACTORY_ADDRESS, process.env.VITE_FACTORY_V2_ADDRESS].filter(Boolean).map(a => a.toLowerCase());
   const host = String(req.headers?.host || "").toLowerCase();
   const issued = auth?.issued;
-  if (!auth || !ethers.isAddress(auth.wallet) || !ethers.isAddress(auth.factory) || !factories.includes(auth.factory.toLowerCase())
-    || auth.host !== host || auth.hash !== ethers.sha256(bytes) || auth.name !== name || auth.type !== type
+  if (!auth || !isAddress(auth.wallet) || !isAddress(auth.factory) || !factories.includes(auth.factory.toLowerCase())
+    || auth.host !== host || auth.hash !== sha256(bytes) || auth.name !== name || auth.type !== type
     || !["campaign", "proof"].includes(auth.purpose) || !Number.isSafeInteger(issued)
     || issued > now + 30_000 || issued < now - 5 * 60_000 || !/^[a-f0-9]{32}$/.test(auth.nonce || "")
     || (auth.purpose === "proof" && (!Number.isInteger(auth.milestone) || auth.milestone < 0 || auth.milestone > 3))
     || typeof signature !== "string") {
     return res.status(401).json({ error: "Sign a fresh upload authorization with your wallet." });
   }
+  // Checked through the chain so smart-account wallets (ERC-1271, and ERC-6492 before deployment)
+  // can sign uploads as well as ordinary keys.
+  let valid = false;
   try {
-    if (ethers.verifyMessage(uploadMessage(auth), signature).toLowerCase() !== auth.wallet.toLowerCase()) throw new Error("Wrong signer");
-  } catch { return res.status(401).json({ error: "The upload signature is invalid." }); }
+    valid = await chain.verifyMessage({ address: auth.wallet, message: uploadMessage(auth), signature });
+  } catch { /* malformed signature */ }
+  if (!valid) return res.status(401).json({ error: "The upload signature is invalid." });
   try {
     await authorizeProof(auth);
   } catch { return res.status(403).json({ error: "Only the current organizer can upload proof for a registered campaign." }); }

@@ -1,16 +1,16 @@
-import { ethers } from "ethers";
+import { formatUnits, parseUnits } from "viem";
 
 const USDC_DECIMALS = 6;
 
 export function usd(value: bigint | null, decimals = 2) {
   if (value === null) return "—";
-  const n = Number(ethers.formatUnits(value, USDC_DECIMALS));
+  const n = Number(formatUnits(value, USDC_DECIMALS));
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: decimals, minimumFractionDigits: 0 }).format(n);
 }
 
 export function parseUsd(value: string) {
   try {
-    return ethers.parseUnits(value.replace(/[$,\s]/g, "") || "0", USDC_DECIMALS);
+    return parseUnits(value.replace(/[$,\s]/g, "") || "0", USDC_DECIMALS);
   } catch {
     return 0n;
   }

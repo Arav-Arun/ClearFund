@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
+import type { FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
-import { ethers } from "ethers";
+import { useQueryClient } from "@tanstack/react-query";
+import { parseEventLogs } from "viem";
 import { toast } from "react-hot-toast";
-import { FACTORY_ABI, V2_FACTORY_ADDRESS, readProvider, errorMessage } from "./chain";
+import { FACTORY_ABI, V2_FACTORY, errorMessage, mined, readySigner, write } from "./chain";
 import type { Wallet } from "./chain";
 import { endOfDay, parseUsd } from "./format";
 import { uploadDocument, uploadFile } from "./proof";
@@ -24,20 +26,7 @@ export default function CreateCampaign({ wallet }: { wallet: Wallet }) {
   const [drafts, setDrafts] = useState<Draft[]>([blank(), blank(), blank()]);
   const [sending, setSending] = useState(false);
   const busy = useRef(false);
-  // New campaigns always go to the V2 factory. "checking" must not flash a warning, and a failed
-  // RPC read is not the same as a missing factory.
-  const [factory, setFactory] = useState<"checking" | "ready" | "missing" | "unreachable">(V2_FACTORY_ADDRESS ? "checking" : "missing");
-  const [attempt, setAttempt] = useState(0);
-  const ready = factory === "ready";
-  useEffect(() => {
-    if (!V2_FACTORY_ADDRESS) return;
-    let live = true;
-    setFactory("checking");
-    new ethers.Contract(V2_FACTORY_ADDRESS, FACTORY_ABI, readProvider).protocolVersion()
-      .then(v => { if (live) setFactory(Number(v) === 2 ? "ready" : "missing"); })
-      .catch(() => { if (live) setFactory("unreachable"); });
-    return () => { live = false; };
-  }, [attempt]);
+  const queryClient = useQueryClient();
 
   const goalAmount = parseUsd(goal);
   const update = (i: number, field: keyof Draft, value: string) => setDrafts(drafts.map((d, j) => (j === i ? { ...d, [field]: value } : d)));
@@ -48,19 +37,21 @@ export default function CreateCampaign({ wallet }: { wallet: Wallet }) {
     state: "planned",
   }));
 
-  async function create(e: React.FormEvent) {
+  async function create(e: FormEvent) {
     e.preventDefault();
-    if (!ready || busy.current) return;
+    if (!V2_FACTORY || busy.current) return;
     const problem = problemWith({ title, organizer, story, cover, goal: goalAmount, minimum: parseUsd(minimum), deadline }, drafts);
     if (problem) return toast.error(problem);
-    if (!wallet.signer) return wallet.connect();
-    if (wallet.wrongNetwork) return wallet.switchToSepolia();
+    const signer = readySigner(wallet);
+    if (!signer) return;
 
     busy.current = true;
     setSending(true);
     const id = toast.loading("Sign to authorize your story and cover uploads…");
     try {
-      const context = { signer: wallet.signer, factory: V2_FACTORY_ADDRESS, purpose: "campaign" as const };
+      // New campaigns always go to the V2 factory.
+      const factory = V2_FACTORY.address;
+      const context = { signer, factory, purpose: "campaign" as const };
       const coverRef = await uploadFile(cover!, context);
       const { cid, hash } = await uploadDocument({
         kind: "clearfund/campaign",
@@ -73,15 +64,14 @@ export default function CreateCampaign({ wallet }: { wallet: Wallet }) {
       }, context);
 
       toast.loading("Confirm in your wallet…", { id });
-      const registry = new ethers.Contract(V2_FACTORY_ADDRESS, FACTORY_ABI, wallet.signer);
-      const tx = await registry.createCampaign(
-        { metadataCid: cid, metadataHash: hash, goal: goalAmount, minimum: parseUsd(minimum), fundingDeadline: endOfDay(deadline) },
-        drafts.map((d) => ({ shareBps: shareBps(d.share), deadline: endOfDay(d.due) }))
-      );
+      const config = { metadataCid: cid, metadataHash: hash, goal: goalAmount, minimum: parseUsd(minimum), fundingDeadline: BigInt(endOfDay(deadline)) };
+      const milestones = drafts.map((d) => ({ shareBps: BigInt(shareBps(d.share)), deadline: BigInt(endOfDay(d.due)) }));
+      const sent = await write(signer, { address: factory, abi: FACTORY_ABI, functionName: "createCampaign", args: [config, milestones] });
       toast.loading("Waiting for Sepolia…", { id });
-      const receipt = await tx.wait();
-      const created = receipt.logs.map((log: ethers.Log) => registry.interface.parseLog(log)).find((p: ethers.LogDescription | null) => p?.name === "CampaignCreated");
+      const receipt = await mined(sent);
+      const [created] = parseEventLogs({ abi: FACTORY_ABI, eventName: "CampaignCreated", logs: receipt.logs });
       toast.success("Your campaign is live", { id });
+      void queryClient.invalidateQueries({ queryKey: ["campaigns"] });
       navigate(created ? `/campaign/${created.args.campaign}` : "/");
     } catch (err) {
       toast.error(errorMessage(err, "The campaign could not be created."), { id });
@@ -96,8 +86,7 @@ export default function CreateCampaign({ wallet }: { wallet: Wallet }) {
       <h1>Start a campaign</h1>
       <p className="lede">Donors see your plan before they give. Money reaches you one milestone at a time, after you show the work, and any donor can take back their unspent share at each step.</p>
 
-      {factory === "missing" && <p className="notice notice-warn">Campaign creation is not configured on this deployment. Existing campaigns remain accessible with their original rules.</p>}
-      {factory === "unreachable" && <p className="notice notice-warn">Couldn’t reach Sepolia to check the campaign factory. <button type="button" className="link-button" onClick={() => setAttempt(n => n + 1)}>Try again</button></p>}
+      {!V2_FACTORY && <p className="notice notice-warn">Campaign creation is not configured on this deployment. Existing campaigns remain accessible with their original rules.</p>}
       <p className="hint">Plan for reimbursement: work must be financed before proof and payment. Donors can leave during funding or review, reducing your budget. Cancel if the remaining funds cannot cover the plan. Each upload needs a wallet signature.</p>
       <form onSubmit={create} noValidate>
         <fieldset>
@@ -152,7 +141,7 @@ export default function CreateCampaign({ wallet }: { wallet: Wallet }) {
           <p className="hint">Each share is paid from what donors still have in when that milestone is released.</p>
         </section>
 
-        <button className="button button-primary" disabled={sending || !ready}>{sending ? "Creating…" : factory === "checking" ? "Checking the factory…" : wallet.wrongNetwork ? "Switch to Sepolia" : wallet.account ? "Create the campaign" : "Connect a wallet to create"}</button>
+        <button className="button button-primary" disabled={sending || !V2_FACTORY}>{sending ? "Creating…" : wallet.wrongNetwork ? "Switch to Sepolia" : wallet.account ? "Create the campaign" : "Connect a wallet to create"}</button>
       </form>
     </main>
   );

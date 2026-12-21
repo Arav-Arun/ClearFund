@@ -18,6 +18,9 @@
     <meta name="twitter:description" content="Donations that wait for proof. ClearFund releases each milestone only after the organizer shows the work, and any donor can walk away with their unspent share." />
     <meta name="twitter:image" content="%SITE_URL%/clearFund-opengraph.png" />
     <title>ClearFund</title>
+    <!-- The hero's drawing starts downloading with the page instead of after the app has loaded. -->
+    <link rel="preload" href="/escrow.svg" as="fetch" crossorigin />
+    <link rel="preload" href="/escrow.json" as="fetch" crossorigin />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet" />

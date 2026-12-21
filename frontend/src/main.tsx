@@ -1,18 +1,13 @@
 import { Component, StrictMode } from "react";
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import "@rainbow-me/rainbowkit/styles.css";
-import { RainbowKitProvider, lightTheme } from "@rainbow-me/rainbowkit";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { WagmiProvider } from "wagmi";
-import { sepolia } from "wagmi/chains";
 import "./index.css";
 import App from "./App";
-import { wagmiConfig } from "./chain";
 
 const queryClient = new QueryClient();
 
-// A crash inside a wallet library (its modal renders outside the app) must not leave a blank page.
+// Anything that crashes while rendering must not leave a blank page.
 class Fallback extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
@@ -32,13 +27,9 @@ class Fallback extends Component<{ children: ReactNode }, { failed: boolean }> {
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <Fallback>
-    <WagmiProvider config={wagmiConfig}>
       <QueryClientProvider client={queryClient}>
-        <RainbowKitProvider initialChain={sepolia} theme={lightTheme({ accentColor: "#3173ad", borderRadius: "large", fontStack: "system" })}>
-          <App />
-        </RainbowKitProvider>
+        <App />
       </QueryClientProvider>
-    </WagmiProvider>
     </Fallback>
   </StrictMode>
 );

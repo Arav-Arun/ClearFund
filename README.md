@@ -53,8 +53,10 @@ its simpler rules: no funding-stage withdrawals, no payout caps and no schedule 
   remaining money cannot finance the plan. There is no guarantee of a fully funded later stage.
 
 Shared campaign links are authenticated against configured factories before showing money actions or requesting approval/signatures.
-Discovery reads the factory registries directly and loads campaign details three at a time. V2 uses bounded on-chain pages,
-and legacy results are paged in the browser. Campaign activity uses an archive-capable Sepolia RPC fallback.
+Discovery reads the factory registries directly, and every figure on a page of campaigns arrives in one Multicall3 request.
+V2 uses bounded on-chain pages, and legacy results are paged in the browser. Campaign activity comes from Blockscout's event
+index, topped up with recent blocks from the RPC; it is only displayed, and balances, claims and deadlines are always read
+from the contracts. The wallet code loads after the page, so reading a campaign never waits for it.
 
 Uploads require a wallet signature bound to the exact bytes, host, factory, purpose and expiry. Proof uploads also require the
 registered campaign's current organizer. Persistent atomic Blob reservations enforce nonce replay protection and limits of
@@ -100,7 +102,7 @@ flowchart LR
 | Factories | `contracts/CampaignFactory.sol`, `contracts/CampaignFactoryV2.sol` | Independent immutable versions; V2 adds paged registry reads. |
 | Proof format | `frontend/src/proof.ts` | Builds and verifies hashed proof documents, in the browser. |
 | Pin route | `frontend/api/pin.js` | Holds the Pinata key. A convenience, not a source of trust. |
-| App | `frontend/src/` | React, wagmi, RainbowKit, ethers. |
+| App | `frontend/src/` | React, TanStack Query and viem; wagmi and RainbowKit for wallets. |
 
 ## Deployments on Sepolia
 
